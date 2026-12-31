@@ -96,26 +96,6 @@ pub struct ButtonMapping {
 }
 
 /// Legacy mapping used by the asset viewer.
-///
-/// This remains the default for PSP-backend callers which do not select an
-/// application-specific layout. In particular, it preserves the asset
-/// viewer's established debug controls. The player-facing game selects
-/// [`SSB64_GAME_MAPPING`] instead.
-///
-/// Reasoning behind the non-obvious choices:
-///
-/// * **Z on L-trigger, R on R-trigger.** Z is shield/grab and by far the most
-///   used shoulder input in Smash 64; L and R are the same shield function, so
-///   losing one is harmless. The PSP has two shoulder buttons, and Z gets the
-///   more comfortable one.
-/// * **C-buttons on the face buttons.** In battle Smash 64 reads the
-///   C-buttons only as one interchangeable jump button (RE-008): taunt is L,
-///   and no camera code reads them. So they can take the leftover face
-///   buttons.
-/// * **D-pad stays D-pad.** It is used for menu navigation and for the debug
-///   menu, and the PSP D-pad maps one-to-one.
-///
-/// This is deliberately not the player-facing layout.
 pub const DEFAULT_MAPPING: &[ButtonMapping] = &[
     ButtonMapping {
         psp: PspButtons::CROSS,
@@ -161,24 +141,16 @@ pub const DEFAULT_MAPPING: &[ButtonMapping] = &[
         psp: PspButtons::SQUARE,
         n64: N64Buttons::C_DOWN,
     },
-    // SELECT has no N64 counterpart and was otherwise idle; the debug
-    // viewer uses it as a costume-cycle key (RE-098) the same way it
-    // already overloads B/C_UP/START for view-mode toggles that have
-    // nothing to do with those buttons' real gameplay meaning -- there is
-    // no real gameplay yet for L (shield) to conflict with.
     ButtonMapping {
         psp: PspButtons::SELECT,
         n64: N64Buttons::L,
     },
 ];
 
-/// PSP layout for the player-facing SSB64PSP game.
-///
-/// The table translates only into raw N64 controller bits.  Gameplay still
-/// decides what A, B, Z, L/R, and the C-buttons mean, exactly as it would for
-/// an N64 pad.  In particular, every D-pad direction stays an independent
-/// C-button so simultaneous C-button combinations survive the translation.
-/// Triangle and Select are intentionally absent (unbound).
+/// Custom PSP layout:
+/// - Triangle -> Jump (C-Up)
+/// - L / R triggers -> Swapped (L = R, R = Z)
+/// - D-Pad -> Movement (handled via analog stick axes in `map_psp_to_n64`)
 pub const SSB64_GAME_MAPPING: &[ButtonMapping] = &[
     ButtonMapping {
         psp: PspButtons::CROSS,
@@ -189,12 +161,16 @@ pub const SSB64_GAME_MAPPING: &[ButtonMapping] = &[
         n64: N64Buttons::B,
     },
     ButtonMapping {
+        psp: PspButtons::TRIANGLE,
+        n64: N64Buttons::C_UP,
+    },
+    ButtonMapping {
         psp: PspButtons::LTRIGGER,
-        n64: N64Buttons::Z,
+        n64: N64Buttons::R,
     },
     ButtonMapping {
         psp: PspButtons::RTRIGGER,
-        n64: N64Buttons::R,
+        n64: N64Buttons::Z,
     },
     ButtonMapping {
         psp: PspButtons::CIRCLE,
@@ -203,22 +179,6 @@ pub const SSB64_GAME_MAPPING: &[ButtonMapping] = &[
     ButtonMapping {
         psp: PspButtons::START,
         n64: N64Buttons::START,
-    },
-    ButtonMapping {
-        psp: PspButtons::UP,
-        n64: N64Buttons::C_UP,
-    },
-    ButtonMapping {
-        psp: PspButtons::DOWN,
-        n64: N64Buttons::C_DOWN,
-    },
-    ButtonMapping {
-        psp: PspButtons::LEFT,
-        n64: N64Buttons::C_LEFT,
-    },
-    ButtonMapping {
-        psp: PspButtons::RIGHT,
-        n64: N64Buttons::C_RIGHT,
     },
 ];
 
@@ -236,9 +196,6 @@ pub fn nub_axis_to_n64(raw: u8) -> i8 {
     if centered.abs() <= NUB_DEADZONE {
         return 0;
     }
-    // Rescale so the axis still reaches full deflection after the deadzone is
-    // subtracted, rather than capping short of it. Integer math throughout:
-    // `f32::round` lives in `std`, and this crate builds `no_std` for the PSP.
     let sign = centered.signum();
     let magnitude = centered.abs() - NUB_DEADZONE;
     let range = 127 - NUB_DEADZONE;
@@ -249,17 +206,33 @@ pub fn nub_axis_to_n64(raw: u8) -> i8 {
 /// Translates a frame of PSP input into N64 controller state.
 ///
 /// `nub_y` is inverted: `sceCtrl` reports Y increasing downward, the N64 stick
-/// reports Y increasing upward.
+/// reports Y increasing upward. D-Pad directions override the stick axes for
+/// digital movement.
 pub fn map_psp_to_n64(
     buttons: PspButtons,
     nub_x: u8,
     nub_y: u8,
     mapping: &[ButtonMapping],
 ) -> ControllerState {
+    let mut stick_x = nub_axis_to_n64(nub_x);
+    let mut stick_y = -nub_axis_to_n64(nub_y);
+
+    if buttons.contains(PspButtons::LEFT) {
+        stick_x = -80;
+    } else if buttons.contains(PspButtons::RIGHT) {
+        stick_x = 80;
+    }
+
+    if buttons.contains(PspButtons::UP) {
+        stick_y = 80;
+    } else if buttons.contains(PspButtons::DOWN) {
+        stick_y = -80;
+    }
+
     let mut out = ControllerState {
         connected: true,
-        stick_x: nub_axis_to_n64(nub_x),
-        stick_y: -nub_axis_to_n64(nub_y),
+        stick_x,
+        stick_y,
         ..Default::default()
     };
     for m in mapping {
@@ -320,21 +293,16 @@ mod tests {
     }
 
     #[test]
-    fn game_mapping_translates_every_bound_button_and_leaves_unbound_buttons_idle() {
+    fn custom_game_mapping_works_as_expected() {
         let s = map_psp_to_n64(
             PspButtons(
                 PspButtons::CROSS
                     | PspButtons::SQUARE
+                    | PspButtons::TRIANGLE
                     | PspButtons::LTRIGGER
                     | PspButtons::RTRIGGER
                     | PspButtons::CIRCLE
-                    | PspButtons::START
-                    | PspButtons::UP
-                    | PspButtons::DOWN
-                    | PspButtons::LEFT
-                    | PspButtons::RIGHT
-                    | PspButtons::TRIANGLE
-                    | PspButtons::SELECT,
+                    | PspButtons::START,
             ),
             128,
             128,
@@ -344,55 +312,45 @@ mod tests {
             s.buttons.0,
             N64Buttons::A
                 | N64Buttons::B
-                | N64Buttons::Z
-                | N64Buttons::R
-                | N64Buttons::L
-                | N64Buttons::START
                 | N64Buttons::C_UP
-                | N64Buttons::C_DOWN
-                | N64Buttons::C_LEFT
-                | N64Buttons::C_RIGHT,
+                | N64Buttons::R
+                | N64Buttons::Z
+                | N64Buttons::L
+                | N64Buttons::START,
         );
     }
 
     #[test]
-    fn game_mapping_preserves_simultaneous_z_and_a() {
-        let s = map_psp_to_n64(
-            PspButtons(PspButtons::LTRIGGER | PspButtons::CROSS),
+    fn dpad_sets_stick_axes() {
+        let left_up = map_psp_to_n64(
+            PspButtons(PspButtons::LEFT | PspButtons::UP),
             128,
             128,
             SSB64_GAME_MAPPING,
         );
-        assert_eq!(s.buttons.0, N64Buttons::Z | N64Buttons::A);
-    }
+        assert_eq!(left_up.stick_x, -80);
+        assert_eq!(left_up.stick_y, 80);
 
-    #[test]
-    fn game_mapping_keeps_dpad_c_buttons_independent() {
-        for (psp, n64) in [
-            (PspButtons::UP, N64Buttons::C_UP),
-            (PspButtons::DOWN, N64Buttons::C_DOWN),
-            (PspButtons::LEFT, N64Buttons::C_LEFT),
-            (PspButtons::RIGHT, N64Buttons::C_RIGHT),
-        ] {
-            let s = map_psp_to_n64(PspButtons(psp), 128, 128, SSB64_GAME_MAPPING);
-            assert_eq!(s.buttons.0, n64);
-        }
+        let right_down = map_psp_to_n64(
+            PspButtons(PspButtons::RIGHT | PspButtons::DOWN),
+            128,
+            128,
+            SSB64_GAME_MAPPING,
+        );
+        assert_eq!(right_down.stick_x, 80);
+        assert_eq!(right_down.stick_y, -80);
     }
 
     #[test]
     fn game_mapping_preserves_partial_analog_stick_deflection() {
-        // These are deliberately neither neutral nor full deflection. The
-        // mapping must carry their raw N64 magnitudes through unchanged.
         let s = map_psp_to_n64(PspButtons(0), 160, 96, SSB64_GAME_MAPPING);
         assert_eq!(s.stick_x, nub_axis_to_n64(160));
         assert_eq!(s.stick_y, -nub_axis_to_n64(96));
         assert!((1..80).contains(&s.stick_x));
         assert!((1..80).contains(&s.stick_y));
     }
-
     #[test]
     fn stick_y_is_inverted_relative_to_the_nub() {
-        // Nub pushed "down" (raw 255) should read as N64 stick down (negative).
         let s = map_psp_to_n64(PspButtons(0), 128, 255, DEFAULT_MAPPING);
         assert_eq!(s.stick_y, -80);
         let s = map_psp_to_n64(PspButtons(0), 128, 0, DEFAULT_MAPPING);
@@ -420,3 +378,4 @@ mod tests {
         }
     }
 }
+
